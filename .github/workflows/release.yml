@@ -1,15 +1,14 @@
 name: Release
-
 # ── Trigger ──────────────────────────────────────────────────────────────
 #
-# - Push eines Tags "vX.Y.Z"  → Build auf allen Plattformen + Draft-Release
-#   mit den gezippten Bundles als Assets.
-# - workflow_dispatch          → nur Build + Upload als Workflow-Artefakte
-#   (kein Release), praktisch zum Testen der Pipeline ohne einen Tag zu
-#   pushen. Erlaubt außerdem, gegen einen bestimmten Branch/Fork des
-#   nwn_mdl_webviewer-Repos zu bauen (siehe viewer_ref/viewer_repo_url) —
-#   nützlich, solange dessen Tauri-Patches noch nicht auf main gemerged
-#   sind (siehe TAURI_INTEGRATION_NOTES.md).
+# - Pushing a tag "vX.Y.Z"     → Build on all platforms + draft release
+#   containing the zipped bundles as assets.
+# - workflow_dispatch          → Build + upload as workflow artifacts only
+#   (no release); useful for testing the pipeline without needing to
+#   push a tag. Also allows building from a specific branch/fork of the
+#   nwn_mdl_webviewer repository (see viewer_ref/viewer_repo_url) —
+#   handy while its Tauri patches have not yet been merged into the
+#   main branch (see TAURI_INTEGRATION_NOTES.md).
 on:
   push:
     tags:
@@ -17,29 +16,29 @@ on:
   workflow_dispatch:
     inputs:
       viewer_ref:
-        description: 'nwn_mdl_webviewer: Branch/Tag zum Bauen (Default: main)'
+        description: 'nwn_mdl_webviewer: Branch/Tag to build (Default: main)'
         required: false
         default: 'main'
       viewer_repo_url:
-        description: 'nwn_mdl_webviewer: abweichende Repo-URL (z. B. eigener Fork). Leer = Standard-Repo.'
+        description: 'nwn_mdl_webviewer: alternative repo URL (e.g., a custom fork). Empty = default repository.'
         required: false
         default: ''
 
-# Verhindert überlappende Läufe für denselben Ref (z. B. bei versehentlichem
-# doppeltem Tag-Push) — bricht den älteren Lauf ab statt beide parallel
-# laufen zu lassen.
+# Prevents overlapping runs for the same ref (e.g., in the event of an accidental
+# double tag push) — cancels the older run instead of allowing both to
+# run in parallel.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
 
-# Minimal-Berechtigung auf Workflow-Ebene; der release-Job hebt sie gezielt
-# auf contents:write an (Least Privilege — der build-Job braucht das nicht).
+# Minimal permissions at the workflow level; the release job specifically
+# elevates them to `contents:write` (Least Privilege — the build job does not need this).
 permissions:
   contents: read
 
 jobs:
   # ══════════════════════════════════════════════════════════════════════
-  #  BUILD — Matrix über Windows / macOS (universal) / Linux
+  #  BUILD — Matrix for Windows / macOS (universal) / Linux
   # ══════════════════════════════════════════════════════════════════════
   build:
     strategy:
@@ -51,25 +50,25 @@ jobs:
             rust_target: x86_64-pc-windows-msvc
             tauri_args: '--target x86_64-pc-windows-msvc'
 
-          # Universal-Binary (Apple Silicon + Intel in einem Bundle) statt
-          # zwei getrennter Artefakte — bewusste Abweichung von Tauris
-          # eigenem Quickstart-Beispiel (das zwei separate macos-latest-
-          # Matrixeinträge je Architektur nutzt). Vorteil: EIN Download für
-          # alle Mac-Nutzer statt "welchen Chip habe ich?". Nachteil: baut
-          # beide Architekturen, dauert entsprechend länger. Falls das mal
-          # stört: einfach durch zwei Einträge (aarch64-apple-darwin /
-          # x86_64-apple-darwin, je mit --target statt universal-apple-darwin)
-          # ersetzen — siehe https://tauri.app/distribute/pipelines/github/
+          # Universal binary (Apple Silicon + Intel in a single bundle) instead of
+          # two separate artifacts — a deliberate departure from Tauri’s
+          # own quickstart example (which uses two separate `macos-latest`
+          # matrix entries, one for each architecture). Advantage: a SINGLE download for
+          # all Mac users, eliminating the need to ask "which chip do I have?". Disadvantage:
+          # it builds both architectures, which takes longer. If this ever becomes
+          # an issue, simply replace it with two entries (using `aarch64-apple-darwin` /
+          # `x86_64-apple-darwin` with the `--target` flag instead of `universal-apple-darwin`)
+          # — see https://tauri.app/distribute/pipelines/github/
           - platform: macos-latest
             label: macos-universal
             rust_target: 'aarch64-apple-darwin,x86_64-apple-darwin'
             tauri_args: '--target universal-apple-darwin'
 
-          # Bewusst 22.04 statt "ubuntu-latest": Linux-Binaries sollten
-          # gegen die ÄLTESTE glibc gebaut werden, die noch unterstützt
-          # werden soll (Kompatibilität ist abwärtsgerichtet, nicht
-          # aufwärts) — ubuntu-latest würde irgendwann unbemerkt auf 24.04
-          # springen und Nutzer mit älteren Distros aussperren.
+          # Deliberately using 22.04 instead of "ubuntu-latest": Linux binaries should
+          # be built against the OLDEST glibc version that is still intended
+          # to be supported (compatibility is backward-facing, not
+          # forward-facing) — "ubuntu-latest" could eventually shift to 24.04
+          # without notice, locking out users on older distributions.
           - platform: ubuntu-22.04
             label: linux-x64
             rust_target: x86_64-unknown-linux-gnu
@@ -81,19 +80,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Tauri v2 braucht webkit2gtk 4.1 (NICHT 4.0, das war v1) —
-      # patchelf + libfuse2 werden fürs AppImage-Bundling benötigt.
-      # ponytail: apt-get install (v. a. libwebkit2gtk-4.1-dev) ist der
-      # langsamste Einzelschritt auf Linux — via actions/cache gecacht statt
-      # bei jedem Lauf neu von archive.ubuntu.com zu laden. Cache-Key hängt
-      # am OS + der Paketliste; "version" hoch zählen, falls die Paketliste
-      # sich ändert und der alte Cache-Inhalt verworfen werden soll.
+      # Tauri v2 requires webkit2gtk 4.1 (NOT 4.0, which was for v1) —
+      # patchelf + libfuse2 are needed for AppImage bundling.
+      # ponytail: apt-get install (specifically libwebkit2gtk-4.1-dev) is the
+      # slowest single step on Linux — it is cached via actions/cache instead
+      # of being re-downloaded from archive.ubuntu.com on every run. The cache key
+      # depends on the OS + the package list; increment the "version" if the
+      # package list changes and the old cache content should be discarded.
       - name: Install Linux system dependencies
         if: matrix.platform == 'ubuntu-22.04'
         uses: awalsh128/cache-apt-pkgs-action@v1
         with:
           packages: >-
             libwebkit2gtk-4.1-dev
+            libgtk-3-dev
             build-essential
             curl
             wget
@@ -104,7 +104,7 @@ jobs:
             librsvg2-dev
             patchelf
             libfuse2
-          version: 1.0
+          version: 1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -121,17 +121,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
-          # ponytail: Cache auch bei rotem Build sichern (z. B. wenn nur die
-          # Windows-Matrix-Leg failt) — sonst verliert ein einzelner
-          # fehlgeschlagener Lauf den kompletten Compile-Fortschritt dieser
-          # Plattform für den nächsten Versuch.
+          # ponytail: Preserve the cache even for a failed build (e.g., if only the
+          # Windows matrix leg fails) — otherwise, a single failed run
+          # would result in the loss of all compilation progress for that
+          # platform, affecting subsequent attempts.
           cache-on-failure: true
 
-      # npm ci löst auch postinstall aus (scripts/setup-viewer.mjs), das
-      # nwn_mdl_webviewer nach viewer/ klont. VIEWER_REPO_REF/URL erlauben,
-      # das für Testläufe zu überschreiben (siehe workflow_dispatch-Inputs
-      # oben) — für Tag-Push-Releases greift immer der echte Default (main
-      # des offiziellen Repos), da inputs.* dort leer ist.
+      # `npm ci` also triggers `postinstall` (scripts/setup-viewer.mjs), which
+      # clones `nwn_mdl_webviewer` into the `viewer/` directory. `VIEWER_REPO_REF`/`URL`
+      # allow this to be overridden for test runs (see the `workflow_dispatch`
+      # inputs above) — for tag-push releases, the actual default (the `main`
+      # branch of the official repository) is always used, as `inputs.*` will
+      # be empty in those cases.
       - name: Install dependencies (also vendors viewer/)
         run: npm ci --no-audit --no-fund
         env:
@@ -148,23 +149,23 @@ jobs:
             echo "value=dev-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           fi
 
-      # WICHTIG: das "--" zwischen "tauri build" und "--target ..." ist
-      # zwingend, sonst interpretiert npm selbst den Parameter (bricht mit
-      # "unexpected argument" ab) statt ihn an die Tauri-CLI durchzureichen.
+      # IMPORTANT: the "--" between "tauri build" and "--target ..." is
+      # mandatory; otherwise, npm will interpret the parameter itself (resulting in an
+      # "unexpected argument" error) instead of passing it through to the Tauri CLI.
       - name: Build Tauri app
         run: npm run tauri build -- ${{ matrix.tauri_args }}
 
-      # Pfad dynamisch statt hart codiert ermitteln — der exakte Unterordner
-      # unterscheidet sich je nach --target (z. B. bei universal-apple-darwin
-      # liegt er unter target/universal-apple-darwin/release/bundle statt
-      # direkt unter target/release/bundle).
+      # Determine the path dynamically rather than hard-coding it — the specific subfolder
+      # varies depending on the --target (e.g., for universal-apple-darwin,
+      # it is located under target/universal-apple-darwin/release/bundle instead of
+      # directly under target/release/bundle).
       - name: Locate bundle output
         id: bundle
         shell: bash
         run: |
           BUNDLE_DIR=$(find src-tauri/target -type d -name bundle | head -n1)
           if [ -z "$BUNDLE_DIR" ]; then
-            echo "::error::Kein bundle/-Ausgabeverzeichnis unter src-tauri/target gefunden."
+            echo "::error::No bundle/output directory found under src-tauri/target."
             exit 1
           fi
           echo "Gefunden: $BUNDLE_DIR"
@@ -183,11 +184,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # steps.bundle.outputs.dir kommt aus Git-Bash "find" (voriger Schritt
-          # läuft bewusst mit shell: bash, auch hier unter Windows) und liefert
-          # daher Forward-Slashes — hier konsequent beibehalten statt mit "\"
-          # zu mischen (PowerShell akzeptiert beides, aber gemischt ist unnötig
-          # verwirrend).
+          # steps.bundle.outputs.dir comes from the Git Bash "find" command (the previous
+          # step is intentionally run using `shell: bash`, even here on Windows),
+          # which results in forward slashes. We consistently maintain these
+          # forward slashes here rather than mixing them with backslashes ("\").
+          # (While PowerShell accepts both, mixing them is unnecessarily
+          # confusing.)
           $zipName = "nwn-mdl-viewer-app-${{ steps.version.outputs.value }}-${{ matrix.label }}.zip"
           Compress-Archive -Path "${{ steps.bundle.outputs.dir }}/*" -DestinationPath $zipName
           echo "zip_name=$zipName" >> $env:GITHUB_ENV
@@ -200,7 +202,7 @@ jobs:
           if-no-files-found: error
 
   # ══════════════════════════════════════════════════════════════════════
-  #  RELEASE — nur bei echtem Tag-Push, sammelt alle Plattform-Zips ein
+  #  RELEASE — only triggered by an actual tag push; collects all platform-specific zip files
   # ══════════════════════════════════════════════════════════════════════
   release:
     name: Publish GitHub Release
@@ -220,10 +222,10 @@ jobs:
       - name: List downloaded files
         run: ls -la artifacts/
 
-      # draft: true — bewusst KEIN vollautomatisches Veröffentlichen.
-      # Erlaubt einen kurzen manuellen Blick auf die generierten Release-
-      # Notes und angehängten Dateien, bevor der Release live geht. Für
-      # vollautomatische Releases hier einfach auf false setzen.
+      # draft: true — intentionally NOT a fully automated release process.
+      # Allows for a quick manual review of the generated release
+      # notes and attached files before the release goes live. Set this
+      # to false for fully automated releases.
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
